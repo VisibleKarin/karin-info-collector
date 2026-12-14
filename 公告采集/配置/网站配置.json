@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "request_timeout_seconds": 35,
+  "request_interval_seconds": 0.25,
+  "detail_workers": 3,
+  "max_pages_per_site": 300,
+  "sites": [
+    {
+      "id": "xszx",
+      "name": "学生中心",
+      "enabled": true,
+      "list_urls": [
+        "https://xszx.buaa.edu.cn/xwgg/tzgg.htm"
+      ],
+      "list_selector": ".sub_list",
+      "title_selector": null,
+      "content_selectors": [
+        ".v_news_content",
+        "#vsb_content",
+        "#vsb_content_2"
+      ],
+      "title_suffixes": [
+        "-北京航空航天大学学生中心"
+      ]
+    },
+    {
+      "id": "yqgdxy",
+      "name": "仪器科学与光电工程学院",
+      "enabled": true,
+      "list_urls": [
+        "https://yqgdxy.buaa.edu.cn/xwdt/gggs.htm",
+        "https://yqgdxy.buaa.edu.cn/xwdt/gggs/tzgg.htm",
+        "https://yqgdxy.buaa.edu.cn/xwdt/gggs/jzlt.htm",
+        "https://yqgdxy.buaa.edu.cn/xwdt/gggs/gszq.htm",
+        "https://yqgdxy.buaa.edu.cn/xwdt/gggs/cgzq.htm"
+      ],
+      "list_selector": ".notice-list",
+      "title_selector": "h3",
+      "content_selectors": [
+        ".v_news_content",
+        "#vsb_content",
+        "#vsb_content_2"
+      ],
+      "title_suffixes": [
+        "-北京航空航天大学仪器科学与光电工程学院"
+      ]
+    },
+    {
+      "id": "h3i",
+      "name": "杭州国际创新研究院（研究生招生培养）",
+      "enabled": true,
+      "list_urls": [
+        "https://h3i.buaa.edu.cn/rcpy1/yjsjy/yjszspy.htm"
+      ],
+      "list_selector": ".list11",
+      "title_selector": "h4",
+      "content_selectors": [
+        ".v_news_content",
+        "#vsb_content",
+        "#vsb_content_2"
+      ],
+      "title_suffixes": [
+        "-北京航空航天大学杭州国际创新研究院",
+        "-杭州国际创新研究院",
+        "-杭州北航国际创新研究院（学院）",
+        "-杭州北航国际创新研究院",
+        "-北航中法航空学院"
+      ]
+    },
+    {
+      "id": "jiaowu",
+      "name": "教务部（学生专区、教师专区）",
+      "archive_label": "教务部官网",
+      "enabled": true,
+      "list_urls": [
+        "https://jiaowu.buaa.edu.cn/tzgg/xszq.htm",
+        "https://jiaowu.buaa.edu.cn/tzgg/jszq.htm"
+      ],
+      "column_labels": {
+        "https://jiaowu.buaa.edu.cn/tzgg/xszq.htm": "学生专区",
+        "https://jiaowu.buaa.edu.cn/tzgg/jszq.htm": "教师专区"
+      },
+      "list_selector": ".listNr .n_bt",
+      "title_selector": "h5",
+      "date_selector": "i",
+      "content_selectors": [
+        ".v_news_content",
+        "#vsb_content",
+        "#vsb_content_2"
+      ],
+      "title_suffixes": [
+        "-北京航空航天大学教务部"
+      ]
+    }
+  ]
+}
