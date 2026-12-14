@@ -459,8 +459,9 @@ def plan(conn):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('command',nargs='?',default='run',choices=['run','scan','plan','organize','report','collect','select','ignore','restore','sites','check','ledger','trash'])
+    p.add_argument('command',nargs='?',default='run',choices=['run','scan','plan','organize','report','collect','select','ignore','restore','sites','check','ledger','trash','status','probe'])
     p.add_argument('ids',nargs='*')
+    p.add_argument('--json',dest='as_json',action='store_true',help='以 JSON 输出（status/probe 便于 AI 读取）')
     scope=p.add_mutually_exclusive_group()
     scope.add_argument('--sites',help='本次网站序号或ID，多选用逗号隔开，例如1,3或xszx,h3i')
     scope.add_argument('--all',dest='all_sites',action='store_true',help='不询问，检查全部启用网站')
@@ -505,6 +506,29 @@ def execute(args):
             from 运行支持 import discover_runtime
             discover_runtime(c.HOME)
             print(f'本机运行环境检查通过（Python {sys.version.split()[0]}）；无需手动填写软件路径。',flush=True)
+            reach=c.reachable()
+            if reach:
+                for item in reach:
+                    print(f"  网络预检：{item['name']}　{'可访问' if item['ok'] else '失败——' + item['error']}",flush=True)
+                if not any(item['ok'] for item in reach):
+                    print('所有网站都连不上，判定为网络不可用。请检查网络、代理或系统时间后重试；未关闭证书校验。',file=sys.stderr,flush=True)
+                    return 2
+            return 0
+        if args.command=='status':
+            from 状态 import build,render
+            data=build(conn,sys.modules[__name__],VERSION)
+            print(json.dumps(data,ensure_ascii=False,indent=2) if args.as_json else render(data))
+            return 0
+        if args.command=='probe':
+            if not args.ids:
+                print('用法：python 公告采集/流程.py probe <栏目网址>',file=sys.stderr,flush=True)
+                return 1
+            try:
+                data=c.probe_page(args.ids[0])
+            except Exception as exc:
+                print('探测失败：'+c.explain_error(exc),file=sys.stderr,flush=True)
+                return 2
+            print(json.dumps(data,ensure_ascii=False,indent=2))
             return 0
         if args.command in ('run','scan'):
             from 运行支持 import backup, discover_runtime
@@ -528,6 +552,25 @@ def execute(args):
                 else:
                     _print_ledger_pre(ledger_pre)
                 c.export_report=report
+                # 网络预检：全部不通时直接生成失败报告，不再逐页重试拖时间。
+                reach=c.reachable()
+                if reach and not any(item['ok'] for item in reach):
+                    for item in reach:
+                        print(f"  {item['name']}：{item['error']}",flush=True)
+                    print('所有网站都连不上，判定为网络不可用；本轮不扫描，直接记录失败原因。',flush=True)
+                    scan={'run_id':job_id,'scan':{'sites':[],'complete':False,
+                            'detail_errors':[{'url':item['url'],'error':item['error']} for item in reach]}}
+                    try:
+                        ledger_post=L.refresh(conn,sys.modules[__name__],None)
+                    except Exception as exc:
+                        ledger_post={'written':False,'reason':str(exc)}
+                    c.save_state(conn,'last_ledger',{**ledger_pre,'refresh':ledger_post})
+                    outcome=write_result(conn,before,scan,[],backup_path,sys.modules[__name__],
+                                         fatal='网络不可用：预检时所有网站都无法访问，本轮没有扫描任何页面。请检查网络、代理或系统时间后重试。')
+                    print(f"报告已更新：{c.HOME/'最新运行结果.md'}；本轮未检查任何网站。",flush=True)
+                    return outcome['exit_code']
+                if any(not item['ok'] for item in reach):
+                    print('网络预检有个别网站失败，仍会继续尝试：'+'、'.join(item['name'] for item in reach if not item['ok']),flush=True)
                 scan=c.scan(conn)
                 regroup(conn);apply_rules(conn);organize(conn)
                 count=sum(group_status(rows) not in ('archived','ignored') and any(r['status']=='selected' for r in rows) for rows in groups(conn).values())

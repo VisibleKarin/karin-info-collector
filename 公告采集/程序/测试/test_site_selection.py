@@ -107,7 +107,7 @@ class SiteSelectionTests(unittest.TestCase):
                 self.assertEqual(job['url'],url);Path(job['path']).write_bytes(png())
             return [{'id':job['id'],'path':job['path'],'full_page':True} for job in jobs]
         stream=io.StringIO()
-        with patch.object(sys,'argv',['流程.py','run','--sites','1']),patch.object(c,'get',side_effect=get),patch.object(c,'screenshot',side_effect=screenshot),patch('运行支持.discover_runtime',return_value={}),redirect_stdout(stream),temporary_work(c):
+        with patch.object(sys,'argv',['流程.py','run','--sites','1']),patch.object(c,'get',side_effect=get),patch.object(c,'reachable',return_value=[{'id':'xszx','name':'学生中心','url':'https://selected.example.org/news.htm','ok':True,'status':200}]),patch.object(c,'screenshot',side_effect=screenshot),patch('运行支持.discover_runtime',return_value={}),redirect_stdout(stream),temporary_work(c):
             code=f.main()
             with closing(c.connect()) as db:diagnostic=c.load_state(db,'latest_result')
             self.assertEqual(code,0,stream.getvalue()+'\n'+json.dumps(diagnostic,ensure_ascii=False))

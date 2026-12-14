@@ -12,12 +12,15 @@ import json
 from pathlib import Path
 import re
 import shutil
+import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import zipfile
+from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urldefrag, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -233,6 +236,124 @@ def get(url, *, referer=None, retries=2, method="GET"):
 
 
 _signature_cache = {}
+
+
+def explain_error(exc):
+    """把网络异常翻成一句中文，并附上可执行的排查方向。解析类错误原样返回。"""
+    if isinstance(exc, HTTPError):
+        code = exc.code
+        hint = {400: '请求被拒绝', 401: '需要登录', 403: '可能被拦截或需要登录，先用浏览器打开确认',
+                404: '页面已删除或网址变了', 429: '访问太频繁被限流，稍后再试',
+                500: '服务器内部错误，稍后重试', 502: '网关错误，稍后重试', 503: '服务暂不可用，稍后重试'}.get(code, '服务器返回异常')
+        host = urlsplit(exc.url).netloc if getattr(exc, 'url', None) else ''
+        return f'HTTP {code}（{hint}）{"：" + host if host else ""}'
+    if isinstance(exc, URLError):
+        reason = exc.reason
+        if isinstance(reason, ssl.SSLError):
+            return 'HTTPS 证书校验失败（不要关闭证书检查；先看系统时间、代理或校园网是否劫持）'
+        if isinstance(reason, socket.timeout) or 'timed out' in str(reason):
+            return '连接超时（检查网络、代理设置，或网站是否限流）'
+        if isinstance(reason, socket.gaierror):
+            return '域名解析失败（DNS 或网络不可用）'
+        if 'Connection refused' in str(reason):
+            return '连接被拒绝（网站维护或网络策略拦截）'
+        return f'网络错误：{reason}'
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return '连接超时（检查网络或代理）'
+    if isinstance(exc, ssl.SSLError):
+        return 'HTTPS 证书校验失败（不要关闭证书检查）'
+    if isinstance(exc, ConnectionError):
+        return '连接被重置（网络不稳定，稍后重试）'
+    return str(exc)
+
+
+def reachable(sites=None, timeout=None):
+    """只取每个网站列表首页的一小段，快速判断网络和站点是否可达。
+
+    全都不通时调用方可以跳过逐页重试，直接给出“网络不可用”的失败报告；
+    只要有一个通，就按正常流程走（个别站点失败会在报告里单独列出）。
+    """
+    cfg = config()
+    limit = timeout or min(float(cfg.get('request_timeout_seconds') or 10), 8.0)
+    results = []
+    for site in sites or active_sites():
+        url = site['list_urls'][0]
+        try:
+            request = Request(url, headers={'User-Agent': 'Mozilla/5.0 (compatible; LocalNoticeArchive/1.0)',
+                                            'Range': 'bytes=0-2048'})
+            with build_opener(ArchiveRedirectHandler()).open(request, timeout=limit) as response:
+                response.read(2048)
+                status = getattr(response, 'status', None) or response.getcode()
+            results.append({'id': site['id'], 'name': site['name'], 'url': url, 'ok': True, 'status': status})
+        except Exception as exc:
+            results.append({'id': site['id'], 'name': site['name'], 'url': url, 'ok': False, 'error': explain_error(exc)})
+    return results
+
+
+def _guess_selector(node):
+    name = node.name
+    if node.get('id'):
+        return f'{name}#{node["id"]}'
+    classes = [c for c in (node.get('class') or []) if re.fullmatch(r'[A-Za-z0-9_-]+', c)]
+    if classes:
+        return f'{name}.' + '.'.join(classes)
+    return name
+
+
+def probe_page(url, timeout=None):
+    """抓一个栏目页，猜出可用的 list_selector 和分页入口，供 AI 或人写站点配置。
+
+    只读取、不写入任何状态；返回结构稳定的 JSON，字段见 公告采集/AI使用说明.md。
+    """
+    raw, headers, final_url = get(url, retries=0)
+    soup = soup_of(raw)
+    article = re.compile(r'/info/\d+/\d+\.html?$')
+    samples, all_links, article_total = [], 0, 0
+    for anchor in soup.find_all('a', href=True):
+        all_links += 1
+        link = canonical(urljoin(final_url, anchor['href']))
+        if article.search(link):
+            article_total += 1
+            title = (anchor.get('title') or anchor.get_text(' ', strip=True))[:90]
+            if len(samples) < 10:
+                samples.append({'title': title, 'url': link})
+    containers = []
+    for node in soup.find_all(['ul', 'div', 'table', 'tbody']):
+        count = sum(1 for anchor in node.find_all('a', href=True) if article.search(canonical(urljoin(final_url, anchor['href']))))
+        if count >= 3:
+            selector = _guess_selector(node)
+            try:
+                matches = len(soup.select(selector))
+            except Exception:
+                matches = 0
+            total = len(node.find_all('a', href=True))
+            containers.append({'selector': selector, 'article_links': count, 'total_links': total,
+                               'focus': round(count / max(total, 1), 2), 'selectable': matches > 0,
+                               'ambiguous': matches > 1})
+    containers.sort(key=lambda item: (-item['article_links'], -item['focus']))
+    pagination = []
+    for anchor in soup.find_all('a', href=True):
+        link = canonical(urljoin(final_url, anchor['href']))
+        text = anchor.get_text(' ', strip=True)
+        if re.search(r'(page|/)\d+\.htm', link) and ('页' in text or 'next' in link.lower() or '/1.htm' in link or '/2.htm' in link):
+            if link not in pagination:
+                pagination.append(link)
+    dates = []
+    for match in re.finditer(r'20\d{2}[年./-]\s*\d{1,2}[月./-]\s*\d{1,2}', soup.get_text(' ', strip=True)):
+        text = match.group(0)
+        if text not in dates:
+            dates.append(text)
+        if len(dates) >= 5:
+            break
+    charset = 'utf-8'
+    match = re.search(br'charset\s*=\s*["\']?([a-zA-Z0-9_-]+)', raw[:4096], re.I)
+    if match:
+        charset = match.group(1).decode('ascii', 'ignore')
+    return {'url': url, 'final_url': final_url, 'bytes': len(raw), 'charset': charset,
+            'title': (soup.title.get_text(strip=True) if soup.title else '')[:120],
+            'anchors': all_links, 'article_links': article_total, 'containers': containers[:5],
+            'samples': samples, 'pagination': pagination[:8], 'dates': dates,
+            'cloud_links': sum(1 for anchor in soup.find_all('a', href=True) if CLOUD.search(str(anchor.get('href'))))}
 
 
 def attachment_signature(url, referer=None):
@@ -455,9 +576,10 @@ def inspect_rows(conn, rows):
             try:
                 update_detail(conn, row, future.result())
             except Exception as exc:
-                error = {"id": row["id"], "url": row["url"], "error": str(exc)}
+                message = explain_error(exc)
+                error = {"id": row["id"], "url": row["url"], "error": message}
                 errors.append(error)
-                conn.execute("UPDATE notices SET detail_error=? WHERE id=?", (str(exc), row["id"]))
+                conn.execute("UPDATE notices SET detail_error=? WHERE id=?", (message, row["id"]))
                 conn.commit()
                 print(f"有一篇正文暂时打不开：{row['title']}。已记下原因，其他公告继续检查。", flush=True)
             if n % 25 == 0 or n == len(futures):
@@ -582,7 +704,7 @@ def scan(conn, index_only=False):
                 conn.commit()
             except Exception as exc:
                 stats["complete"] = False
-                stats["errors"].append({"url": url, "error": str(exc)})
+                stats["errors"].append({"url": url, "error": explain_error(exc)})
                 print('  这一页暂时没能读到，已记下原因，继续检查其他页面。', flush=True)
         stats["notices"] = len(seen)
         stats['columns'] = []
@@ -775,7 +897,7 @@ def collect(conn, rows):
             try:
                 downloads.append(download_attachment(link, row["url"], folder))
             except Exception as exc:
-                errors.append({"url": link["url"], "error": str(exc)})
+                errors.append({"url": link["url"], "error": explain_error(exc)})
         jobs.append({"id": row["id"], "url": row["url"], "path": str(folder / "网页全页截图.png"), "expectedTitle": detail["title"]})
         pending.append((row, detail, folder, downloads, errors))
     try:

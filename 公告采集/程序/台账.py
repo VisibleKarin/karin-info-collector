@@ -599,7 +599,7 @@ def _write_trash_sheet(wb, conn):
     if root.exists():
         for batch in sorted(root.iterdir(), reverse=True):
             for folder in sorted(batch.rglob("*")) if batch.is_dir() else []:
-                if not folder.is_dir():
+                if not folder.is_dir() or not (folder.parent.name in CATEGORIES or folder.parent.name == MINOR):
                     continue
                 ws.cell(row=offset, column=1, value=batch.name[:15])
                 ws.cell(row=offset, column=2, value=folder.parent.name if folder.parent != batch else "")

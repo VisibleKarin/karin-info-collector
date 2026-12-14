@@ -25,7 +25,8 @@ for /d %%R in ("%ProgramFiles%\WindowsApps\OpenAI.CodexPrimaryRuntime.*") do (
     )
 )
 if defined NOTICE_PY goto start
-echo Python 3.11.5+ is required. Install Python and try again.
+echo Python 3.11.5+ was not found on this computer.
+echo Install it from https://www.python.org/downloads/ and tick "Add Python to PATH", then double-click this file again.
 exit /b 1
 :start
 "%NOTICE_PY%" "%~dp0launcher.py" %*

@@ -183,7 +183,7 @@ class StandaloneTests(unittest.TestCase):
             for job in jobs:Path(job['path']).write_bytes(png())
             return [{'id':job['id'],'path':job['path'],'full_page':True,'width':100,'height':100} for job in jobs]
         for index in range(2):
-            with patch.object(sys,'argv',['流程.py','run']), patch.object(c,'get',side_effect=get), patch.object(c,'screenshot',side_effect=capture), patch('运行支持.discover_runtime',return_value={}), contextlib.redirect_stdout(io.StringIO()), temporary_work(c):
+            with patch.object(sys,'argv',['流程.py','run']), patch.object(c,'get',side_effect=get), patch.object(c,'reachable',return_value=[{'id':'jiaowu','name':'教务部','url':JIAOWU['list_urls'][0],'ok':True,'status':200}]), patch.object(c,'screenshot',side_effect=capture), patch('运行支持.discover_runtime',return_value={}), contextlib.redirect_stdout(io.StringIO()), temporary_work(c):
                 code=f.main()
             self.assertEqual(code,2 if screenshot_fails else 0)
             self.assertEqual({p.name for p in self.home.iterdir()},{'配置','数据','最新运行结果.md'})

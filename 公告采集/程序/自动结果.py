@@ -155,13 +155,23 @@ def render_report(conn, result, workflow):
             state = {'archived':'已归档', 'selected':'采集未完成', 'pending':'待采集', 'pending_update':'更新待处理'}.get(item['status'], item['status'])
             lines.append(f"| {item['date'] or '日期待核'} | {labels(item)} | [{title}]({url}){local} | {files} | {item['category']}；{state} |")
         return lines
-    lines = ['# 公示采集运行结果', '', f"检查时间：{result['generated_at']}", '',
-             f"新增{len(new)}组，旧公示更新{len(updated)}组。本轮完成采集{sum(r.get('complete',False) for r in collected)-len(validation_errors)}组。", '',
-             '整体状态：' + ('运行完成' if complete else '未完整完成，请查看异常项目') + '。', '']
+    saved = sum(r.get('complete', False) for r in collected) - len(validation_errors)
+    ledger_preview = result.get('ledger') or {}
+    refresh_preview = ledger_preview.get('refresh') or {}
+    names = '、'.join(site['name'] for site in (result.get('selected_sites') or [])) or '未指定'
+    lines = ['# 公示采集运行结果', '',
+             f"- 运行编号：{result['run_id']}",
+             f"- 检查时间：{result['generated_at']}",
+             f"- 整体状态：{'完成' if complete else '未完整完成'}",
+             f"- 本次范围：{names}",
+             f"- 新增：{len(new)} 组；更新：{len(updated)} 组；本轮保存：{saved} 组",
+             f"- 待采集：{result.get('pending_count', 0)} 组；访问异常：{len(access_errors)}；采集未完成：{len(capture_errors)}；核验异常：{len(validation_errors)}",
+             f"- 公告台账：{refresh_preview.get('rows', '未写入')}{' 行' if refresh_preview.get('rows') else ''}；待确认删除：{len(ledger_preview.get('pending_delete') or [])} 组",
+             '']
     if result.get('selected_sites'):
-        lines.extend(['本次检查：'+'、'.join(site['name'] for site in result['selected_sites'])+'。',''])
+        lines.extend(['本次检查：' + names + '。', ''])
     if result.get('unselected_sites'):
-        lines.extend(['本次未检查：'+'、'.join(result['unselected_sites'])+'；这些网站的既有档案和状态保留。',''])
+        lines.extend(['本次未检查：' + '、'.join(result['unselected_sites']) + '；这些网站的既有档案和状态保留。', ''])
     if new: lines.extend(table(new)); lines.append('')
     if updated: lines.extend(['## 旧公示更新', ''] + table(updated) + [''])
     if result.get('collected_existing'): lines.extend(['## 本轮补充采集的已有公告', ''] + table(result['collected_existing']) + [''])
