@@ -78,7 +78,7 @@ def config_path(name):
     return HOME / "配置" / name
 
 
-DEFAULT_OPTIONS = {"reappear_copy": True, "attachment_signature": True}
+DEFAULT_OPTIONS = {"reappear_copy": True, "attachment_signature": True, "lock_sheet": True}
 
 
 def options():

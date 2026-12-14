@@ -167,6 +167,55 @@ class LedgerTests(unittest.TestCase):
 
     # ---------------- xlsx 辅助
 
+    def test_sheet_layout_and_colors(self):
+        """列序、冻结到“标题”、是绿否红、下拉只给两列，且重复刷新不叠加规则。"""
+        self.add("9", "布局公示", status="archived", folder="261201 测试站 布局公示")
+        L.refresh(self.conn, f)
+        L.refresh(self.conn, f)          # 幂等：再刷一次不应重复加验证/条件格式
+        ws = self.sheet()
+        self.assertEqual([cell.value for cell in ws[1]][:8],
+                         ["台账编号", "日期", "来源", "标题", "是否次要", "是否保留", "备注", "原网页"])
+        self.assertEqual(ws.freeze_panes, "E2")
+        self.assertEqual(len(ws.data_validations.dataValidation), 2)
+        self.assertEqual(sorted(str(dv.sqref) for dv in ws.data_validations.dataValidation),
+                         ["E2:E5000", "F2:F5000"])
+        formulas = [rule.formula[0] for cf in ws.conditional_formatting
+                    for rule in cf.rules]
+        self.assertTrue(any('EXACT($E2,"是")' in x for x in formulas))
+        self.assertTrue(any('EXACT($F2,"否")' in x for x in formulas))
+        self.assertTrue(any('LEFT($K2,1)="是"' in x for x in formulas))
+        self.assertTrue(ws.protection.sheet, "默认应锁住机器列")
+
+    def test_lock_sheet_option_off(self):
+        c.write_json(self.home / "配置" / "采集选项.json", {"lock_sheet": False})
+        self.add("10", "解锁公示", status="archived", folder="261201 测试站 解锁公示")
+        L.refresh(self.conn, f)
+        self.assertFalse(self.sheet().protection.sheet)
+
+    def test_old_layout_is_not_misread(self):
+        """列序变过以后，旧表不能被按列号读串（曾把原网页当成是否次要）。"""
+        self.add("11", "旧表公示", status="archived", folder="261201 测试站 旧表公示")
+        L.refresh(self.conn, f)
+        import openpyxl
+        path = L.xlsx_path()
+        wb = openpyxl.load_workbook(path)
+        ws = wb[L.SHEET]
+        old = ["台账编号", "日期", "来源", "标题", "原网页", "是否次要", "是否保留", "备注",
+               "分类", "归档路径", "已保存", "附件", "首次发现", "最近检查",
+               "下线次数", "最近下线", "最近上线"]
+        for index, name in enumerate(old, 1):
+            ws.cell(row=1, column=index, value=name)
+        ws.cell(row=2, column=5, value="https://example.org/x.htm")
+        ws.cell(row=2, column=6, value="否")
+        ws.cell(row=2, column=7, value="是")
+        wb.save(path)
+        result = L.read_user_columns(self.conn)
+        self.assertFalse(result["read"])
+        self.assertTrue(result["warnings"])
+        record = self.conn.execute("SELECT keep,minor,note FROM ledger").fetchone()
+        self.assertEqual(record["keep"], "是")
+        self.assertIn(record["note"], (None, ""))
+
     def sheet(self):
         import openpyxl
         path = L.xlsx_path()

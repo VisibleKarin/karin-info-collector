@@ -19,12 +19,15 @@ from pathlib import Path
 import 采集 as c
 
 COLUMNS = [
-    ("台账编号", 9), ("日期", 11), ("来源", 18), ("标题", 52), ("原网页", 40),
-    ("是否次要", 9), ("是否保留", 9), ("备注", 26),
+    ("台账编号", 9), ("日期", 11), ("来源", 18), ("标题", 52),
+    ("是否次要", 9), ("是否保留", 9), ("备注", 26), ("原网页", 40),
     ("分类", 12), ("归档路径", 44), ("已保存", 13), ("附件", 7),
     ("首次发现", 19), ("最近检查", 19), ("下线次数", 9), ("最近下线", 11), ("最近上线", 11),
 ]
-USER_COLS = (6, 7, 8)          # F/G/H，1 起算，允许编辑
+# 台账编号留在 A 列：行与状态库靠它对应，trash/待删除清单也按编号操作，删掉会断掉对应关系。
+USER_COLS = (5, 6, 7)          # E/F/G，1 起算，允许编辑
+BOOL_COLS = (5, 6)             # E/F 只认是/否，带下拉与红绿
+FREEZE = "E2"                  # 冻结到“标题”列右侧
 HEADERS = [name for name, _ in COLUMNS]
 CATEGORIES = ("招生和升学", "评奖和项目", "其它")
 MINOR = "次要"
@@ -133,8 +136,10 @@ def load_book(path=None):
 
 
 def _style_sheet(ws):
+    """表头、列宽、冻结、下拉与红绿条件格式。每轮刷新都重算，旧版列序也能就地迁移。"""
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.worksheet.datavalidation import DataValidation
+    from openpyxl.formatting.rule import FormulaRule
     from openpyxl.utils import get_column_letter
 
     for index, (name, width) in enumerate(COLUMNS, 1):
@@ -144,17 +149,56 @@ def _style_sheet(ws):
         cell.font = Font(bold=True)
         cell.alignment = Alignment(horizontal="center", vertical="center")
         cell.fill = PatternFill("solid", fgColor="DDEBF7")
-    ws.freeze_panes = "F2"
-    for index in USER_COLS:
+    ws.row_dimensions[1].height = 22
+    ws.freeze_panes = FREEZE
+
+    # 下拉只给“是/否”两列；备注是自由文本。清掉旧的再建，避免重复叠加。
+    ws.data_validations.dataValidation.clear()
+    for index in BOOL_COLS:
         letter = get_column_letter(index)
         validation = DataValidation(type="list", formula1='"是,否"', allow_blank=True,
                                     showErrorMessage=True, errorTitle="只能填是或否",
                                     error="这一列只填“是”或“否”；留空表示按默认规则。")
         ws.add_data_validation(validation)
         validation.add(f"{letter}2:{letter}5000")   # 只加范围，不预先创建单元格
-    ws.protection.sheet = True              # 锁住机器列，只放开 F/G/H
-    ws.protection.formatCells = True
 
+    _color_rules(ws)
+
+    lock = c.options().get("lock_sheet", True)
+    ws.protection.sheet = bool(lock)        # 锁住机器列，只放开 E/F/G；无密码，可随时手工撤销
+    ws.protection.formatCells = bool(lock)
+    ws.protection.formatColumns = False
+
+
+def _color_rules(ws):
+    """是否次要、是否保留、已保存：是=绿，否=红（已保存含“是（手工）/否（待采集）”等）。"""
+    from openpyxl.formatting.rule import FormulaRule
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    ws.conditional_formatting._cf_rules.clear()
+    green = PatternFill("solid", start_color="C6EFCE", end_color="C6EFCE")
+    red = PatternFill("solid", start_color="FFC7CE", end_color="FFC7CE")
+    for index in BOOL_COLS:
+        letter = get_column_letter(index)
+        rng = f"{letter}2:{letter}5000"
+        ws.conditional_formatting.add(rng, FormulaRule(formula=[f'EXACT(${letter}2,"是")'],
+                                                       fill=green, font=Font(color="006100")))
+        ws.conditional_formatting.add(rng, FormulaRule(formula=[f'EXACT(${letter}2,"否")'],
+                                                       fill=red, font=Font(color="9C0006")))
+    saved = get_column_letter(_col("已保存"))
+    rng = f"{saved}2:{saved}5000"
+    ws.conditional_formatting.add(rng, FormulaRule(formula=[f'LEFT(${saved}2,1)="是"'],
+                                                   fill=green, font=Font(color="006100")))
+    ws.conditional_formatting.add(rng, FormulaRule(formula=[f'LEFT(${saved}2,1)="否"'],
+                                                   fill=red, font=Font(color="9C0006")))
+    ws.conditional_formatting.add(rng, FormulaRule(formula=[f'LEFT(${saved}2,3)="待删除"'],
+                                                   fill=red, font=Font(color="9C0006")))
+
+
+def _col(name):
+    """按表头名取列号，1 起算；改列序时只改 COLUMNS。"""
+    return HEADERS.index(name) + 1
 
 def _unlock_user_cells(ws, last_row):
     from openpyxl.styles import Protection
@@ -163,29 +207,48 @@ def _unlock_user_cells(ws, last_row):
             ws.cell(row=row, column=index).protection = Protection(locked=False)
 
 
+def _header_map(ws):
+    """按表头名定位各列；表头与本版列序不一致（旧版表格）时返回 None。
+
+    只按列号读会读串：旧表“原网页”在 E 列，会被当成“是否次要”，
+    所以列序变了就整轮跳过读表，等 refresh 重写表头后再按名字读。
+    """
+    header = []
+    for index in range(1, len(COLUMNS) + 1):
+        value = ws.cell(row=1, column=index).value
+        header.append(str(value).strip() if value is not None else "")
+    if header != HEADERS:
+        return None
+    return {name: index + 1 for index, name in enumerate(HEADERS)}
+
+
 def read_user_columns(conn, path=None):
-    """读取用户填写的三列，只把变化写进库；格式问题原样报出来，不猜。"""
+    """按表头名读取用户填写的三列，只把变化写进库；格式问题原样报出来，不猜。"""
     openpyxl = _openpyxl()
     path = path or xlsx_path()
     if not openpyxl or not path.exists():
         return {"read": False, "changes": 0, "warnings": []}
     wb = openpyxl.load_workbook(path, data_only=True)
     ws = wb[SHEET] if SHEET in wb.sheetnames else wb.active
+    cols = _header_map(ws)
+    if cols is None:
+        return {"read": False, "changes": 0,
+                "warnings": ["台账列序与本版不一致，本轮先按新版重写表格，不改动你填的内容"]}
     changes, warnings = 0, []
-    for row in ws.iter_rows(min_row=2, max_col=len(COLUMNS)):
-        number = row[0].value
+    for row in ws.iter_rows(min_row=2):
+        number = row[cols["台账编号"] - 1].value
         if number in (None, ""):
             continue
         try:
             number = int(number)
         except (TypeError, ValueError):
-            warnings.append(f"第{row[0].row}行台账编号无法识别：{number!r}")
+            warnings.append(f"第{row[cols['台账编号'] - 1].row}行台账编号无法识别：{number!r}")
             continue
         record = conn.execute("SELECT * FROM ledger WHERE no=?", (number,)).fetchone()
         if not record:
             continue
-        for index, field in zip(USER_COLS, ("minor", "keep", "note")):
-            value = row[index - 1].value
+        for name, field in zip(("是否次要", "是否保留", "备注"), ("minor", "keep", "note")):
+            value = row[cols[name] - 1].value
             if value is None:
                 continue
             text = str(value).strip()
@@ -196,7 +259,7 @@ def read_user_columns(conn, path=None):
                 changes += 1
                 continue
             if text not in ("是", "否"):
-                warnings.append(f"第{row[0].row}行「{'是否次要' if field=='minor' else '是否保留'}」填了“{text}”，只认是或否，本次忽略")
+                warnings.append(f"第{row[cols[name] - 1].row}行「{name}」填了“{text}”，只认是或否，本次忽略")
                 continue
             if text == (record[field] or ""):
                 continue
@@ -429,17 +492,10 @@ def refresh(conn, workflow, result=None):
     ensure_schema(conn)
     loaded = load_book()
     wb, created = loaded if isinstance(loaded, tuple) else (loaded, False)
-    if created:
-        ws = wb[SHEET]
-        for index, name in enumerate(HEADERS, 1):
-            ws.cell(row=1, column=index, value=name)
     if SHEET not in wb.sheetnames:
-        ws = wb.create_sheet(SHEET, 0)
-        for index, name in enumerate(HEADERS, 1):
-            ws.cell(row=1, column=index, value=name)
+        wb.create_sheet(SHEET, 0)
     ws = wb[SHEET]
-    if created or ws.max_row <= 1:
-        _style_sheet(ws)
+    _style_sheet(ws)            # 表头/列宽/冻结/下拉/条件格式每轮重算，旧列序就地迁移
 
     now = c.now()
     existing = {}
@@ -511,13 +567,15 @@ def refresh(conn, workflow, result=None):
             row_index = next_row
             next_row += 1
             existing[entry["no"]] = row_index
-        values = [entry["no"], entry["date"], entry["source"], entry["title"], entry["url"],
-                  entry["minor"], entry["keep"], entry["note"], entry["category"], entry["path"],
-                  entry["status"], entry["attachments"], entry["first_seen"], entry["checked"],
+        values = [entry["no"], entry["date"], entry["source"], entry["title"],
+                  entry["minor"], entry["keep"], entry["note"], entry["url"],
+                  entry["category"], entry["path"], entry["status"], entry["attachments"],
+                  entry["first_seen"], entry["checked"],
                   entry["offline_count"], entry["last_offline"], entry["last_online"]]
         for offset, value in enumerate(values):
             ws.cell(row=row_index, column=offset + 1, value=value)
         _paint(ws, row_index, entry["status"], entry["keep"])
+        _unlock_user_cells(ws, row_index)
     _unlock_user_cells(ws, max(ws.max_row, 1))
 
     _write_events_sheet(wb, conn)
@@ -549,10 +607,10 @@ def _source_label(workflow, conn, rows):
 
 
 def _paint(ws, row, status, keep):
+    """已保存列里条件格式覆盖不到的状态：缺失用黄底提示，其余交给红绿规则。"""
     from openpyxl.styles import PatternFill
-    fills = {"待删除（待你确认）": "FFC7CE", "缺失": "FFEB9C", "否（待采集）": "F2F2F2",
-             "否（待更新）": "FCE4D6", "是（手工）": "E2EFDA"}
-    cell = ws.cell(row=row, column=11)
+    fills = {"缺失": "FFEB9C"}
+    cell = ws.cell(row=row, column=_col("已保存"))
     color = fills.get(status)
     if color:
         cell.fill = PatternFill("solid", fgColor=color)
@@ -618,14 +676,16 @@ def _write_help_sheet(wb, conn):
     ws = wb.create_sheet(title)
     lines = [
         ("列", "含义与你能否修改"),
-        ("台账编号", "程序分配，唯一且不复用；不要修改"),
-        ("是否次要 / 是否保留 / 备注", "只有这三列可以填。是否次要、是否保留只填“是”或“否”，留空表示按默认规则"),
+        ("台账编号", "程序分配，唯一且不复用；不要修改。trash 命令和“待删除”清单都按它指认"),
+        ("是否次要 / 是否保留 / 备注", "只有这三列可以填。是否次要、是否保留只填“是”或“否”，留空表示按默认规则；是=绿底，否=红底"),
         ("", "是否次要=是：整条公告目录移进所属分类的“次要”文件夹；改回否会移回原位"),
         ("", "是否保留=否：不再采集，并把存档列为“待删除”。删除不会自动执行，需运行 trash 命令确认"),
         ("", "是否保留=是：若此前删过且回收站里还在，会直接恢复；已经没有了则重新采集"),
-        ("已保存", "是=已归档；缺失=目录不见了；否=未采集；待删除=等你确认"),
+        ("已保存", "是=已归档（绿底）；否=未采集（红底）；缺失=目录不见了（黄底）；待删除=等你确认（红底）"),
         ("下线次数 / 最近下线 / 最近上线", "程序发现公告从列表消失或重新出现时记录，完整流水在“下线与上线”工作表"),
         ("手工目录", "你自己放进三个分类目录的文件夹也会出现在这里，身份用文件夹名，机器列留空"),
+        ("", "表头和列宽、冻结（到“标题”）、红绿底色每轮自动重算；机器列锁定，只留三列可编辑"),
+        ("", "工作表保护没有密码，审阅→撤销工作表保护即可临时解除；想永久不锁，把 配置/采集选项.json 的 lock_sheet 改成 false"),
         ("", "台账被 Excel 打开时程序不会写入，会提示先关闭文件"),
     ]
     for offset, (left, right) in enumerate(lines, 1):

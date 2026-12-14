@@ -1,8 +1,10 @@
 {
   "reappear_copy": true,
   "attachment_signature": true,
+  "lock_sheet": true,
   "说明": {
     "reappear_copy": "公告从列表下线后又上线时，是否另存一份独立副本（true 开，false 只在报告里提示）",
-    "attachment_signature": "是否用 HEAD 探测附件大小/时间/ETag，发现“链接没变、文件被换”的变化（会略微增加每次扫描耗时）"
+    "attachment_signature": "是否用 HEAD 探测附件大小/时间/ETag，发现“链接没变、文件被换”的变化（会略微增加每次扫描耗时）",
+    "lock_sheet": "台账是否锁住机器列、只留“是否次要/是否保留/备注”可编辑；改成 false 则完全不保护工作表，可自由改列宽、排序，但改动的机器列会在下次运行时被覆盖"
   }
 }
