@@ -125,6 +125,7 @@ def write_result(conn, before, scan, collected, backup_path, workflow, fatal=Non
               'validation_errors':validation_errors, 'fatal_error':fatal, 'site_inventory':inventory}
     result['selected_sites']=[{'id':site['id'],'name':workflow.site_label(site)} for site in c.active_sites()]
     result['unselected_sites']=[workflow.site_label(site) for site in c.config()['sites'] if site.get('enabled',True) and site['id'] not in c.enabled_ids()]
+    result['ledger'] = c.load_state(conn, 'last_ledger') or {}
     shown = {item['id'] for item in [*new, *updated]}
     collected_ids = {entry['id'] for entry in collected}
     result['collected_existing'] = [workflow.item_of(rows) for gid,rows in current.items() if gid in collected_ids and gid not in shown and workflow.group_status(rows)!='ignored']
@@ -184,6 +185,20 @@ def render_report(conn, result, workflow):
                   '- 云盘和普通正文链接仅记录，不自动进入。',
                   '- 本轮归档已自动核对文件哈希、截图PNG完整性与附件格式；不把机器核验等同于人工视觉审阅。',
                   '- 分类不明确的公告默认归入“其它”；采购、比价和已明确忽略的项目持续跳过。', ''])
+    ledger = result.get('ledger') or {}
+    refresh = ledger.get('refresh') or {}
+    if refresh.get('written'):
+        lines.extend(['## 公告台账', '', f"- 已写入 `公告台账.xlsx`，共{refresh.get('rows')}行；「是否次要 / 是否保留 / 备注」三列可改，其余列由程序重算。", ''])
+    elif refresh.get('reason'):
+        lines.extend(['## 公告台账', '', f"- 本轮未能写入：{refresh['reason']}。关掉表格后重新运行即可补上。", ''])
+    for label, key in [('移入次要', 'moved_in'), ('移出次要', 'moved_out'), ('按台账恢复保留', 'restored'), ('按台账重新采集', 'reactivated')]:
+        if ledger.get(key): lines.append(f"- {label}：{len(ledger[key])} 组。")
+    if ledger.get('missing'): lines.append(f"- 存档目录缺失：{len(ledger['missing'])} 组，已在台账里标“缺失”。")
+    if ledger.get('pending_delete'):
+        lines.extend([f"- **待你确认删除：{len(ledger['pending_delete'])} 组**（不会自动删除；确认后运行 `python 公告采集/流程.py trash 编号`）：", ''])
+        for item in ledger['pending_delete'][:40]:
+            lines.append(f"  - 编号{item['no']}　{escape(item['title'])}")
+        lines.append('')
     lines += ['## 本次所选网站的累计归档状态', '', '| 来源 | 公告组 | 已归档 | 忽略 | 尚待处理 |', '|---|---:|---:|---:|---:|']
     for site in inventory:
         statuses = site['statuses']; archived = statuses.get('archived',0); ignored_count = statuses.get('ignored',0)

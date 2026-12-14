@@ -90,6 +90,8 @@ class SiteSelectionTests(unittest.TestCase):
                            (key,url,f'未选择公示{number}','2026-12-01',status,c.now(),c.now(),json.dumps(detail),detail['fingerprint']))
                 db.execute('INSERT INTO locations(notice_id,site_id,page_url,position,active) VALUES(?,?,?,?,1)',(key,'yqgdxy',self.sites[1]['list_urls'][0],number))
             db.commit();f.regroup(db)
+            import 台账 as ledger
+            ledger.ensure_schema(db)          # 固定列结构，避免后续补列影响快照
             before=[tuple(row) for row in db.execute('SELECT * FROM notices ORDER BY id')]
             locations=[tuple(row) for row in db.execute('SELECT * FROM locations ORDER BY notice_id')]
         url='https://selected.example.org/info/1/100.htm'

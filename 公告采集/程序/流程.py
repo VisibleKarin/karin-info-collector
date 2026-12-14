@@ -11,6 +11,8 @@ import shutil
 import sys
 from urllib.parse import urlsplit
 import 采集 as c
+import 台账 as L
+from 版本 import VERSION
 
 
 def rules():
@@ -457,7 +459,7 @@ def plan(conn):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('command',nargs='?',default='run',choices=['run','scan','plan','organize','report','collect','select','ignore','restore','sites','check'])
+    p.add_argument('command',nargs='?',default='run',choices=['run','scan','plan','organize','report','collect','select','ignore','restore','sites','check','ledger','trash'])
     p.add_argument('ids',nargs='*')
     scope=p.add_mutually_exclusive_group()
     scope.add_argument('--sites',help='本次网站序号或ID，多选用逗号隔开，例如1,3或xszx,h3i')
@@ -479,6 +481,23 @@ def main():
     return execute(args)
 
 
+def _print_ledger_pre(pre):
+    read=pre.get('read') or {}
+    if read.get('read'):
+        print(f"公告台账已读取：{read.get('changes',0)} 处改动生效。",flush=True)
+    for message in read.get('warnings') or []:
+        print('  台账格式提醒：'+message,flush=True)
+    if pre.get('moved_in'): print(f"  移入次要：{len(pre['moved_in'])} 组。",flush=True)
+    if pre.get('moved_out'): print(f"  移出次要：{len(pre['moved_out'])} 组。",flush=True)
+    if pre.get('restored'): print(f"  恢复保留：{len(pre['restored'])} 组。",flush=True)
+    if pre.get('reactivated'): print(f"  重新采集：{len(pre['reactivated'])} 组（存档已不在）。",flush=True)
+    if pre.get('missing'): print(f"  存档缺失：{len(pre['missing'])} 组，已标记。",flush=True)
+    if pre.get('pending_delete'):
+        print(f"  待你确认删除：{len(pre['pending_delete'])} 组（不会自动删，确认后运行 trash 命令）。",flush=True)
+    for message in pre.get('errors') or []:
+        print('  台账提醒：'+message,flush=True)
+
+
 def execute(args):
     conn=c.connect();init(conn)
     try:
@@ -492,13 +511,22 @@ def execute(args):
             from 自动结果 import write_result
             before={r['id']:dict(r) for r in conn.execute('SELECT * FROM notices')}
             job_id=datetime.now(c.ZONE).strftime('%Y%m%d_%H%M%S_%f')
-            print(f'\n先备份现有程序和记录，再检查运行环境（Python {sys.version.split()[0]}）。',flush=True)
+            print(f'\n公示采集 v{VERSION}：先备份现有程序和记录，再检查运行环境（Python {sys.version.split()[0]}）。',flush=True)
             backup_path=backup(c.HOME,conn,job_id)
             print('备份已保存。现在确认网页截图工具能否使用……',flush=True)
             try:
                 discover_runtime(c.HOME)
                 print('运行环境准备好了，开始逐个网站查找公告。',flush=True)
                 checks=import_checks(conn);regroup(conn)
+                # 台账前置：读用户填写的三列，先把“不保留”“次要”和目录漂移处理完，再开始扫描。
+                try:
+                    ledger_pre=L.preflight(conn,sys.modules[__name__])
+                except Exception as exc:
+                    ledger_pre={'read':{'read':False,'changes':0,'warnings':[str(exc)]},'moved_in':[],'moved_out':[],
+                                'restored':[],'reactivated':[],'missing':[],'pending_delete':[],'errors':[f'台账前置失败：{exc}']}
+                    print(f'台账前置没能完成（{exc}），本轮先按原状态继续。',flush=True)
+                else:
+                    _print_ledger_pre(ledger_pre)
                 c.export_report=report
                 scan=c.scan(conn)
                 regroup(conn);apply_rules(conn);organize(conn)
@@ -509,6 +537,13 @@ def execute(args):
                     print('\n目前没有可以开始保存的新内容或补采项目，接下来汇总检查结果。',flush=True)
                 results=collect_groups(conn)
                 print('\n保存步骤结束，最后核对截图是否完整、附件是否损坏，再更新本次报告。',flush=True)
+                regroup(conn)
+                try:
+                    ledger_post=L.refresh(conn,sys.modules[__name__],None)
+                except Exception as exc:
+                    ledger_post={'written':False,'reason':str(exc)}
+                    print(f'公告台账没能写入（{exc}）；如果是被 Excel 占用，关掉表格后下次运行会自动补上。',flush=True)
+                c.save_state(conn,'last_ledger',{**ledger_pre,'refresh':ledger_post})
                 outcome=write_result(conn,before,scan,results,backup_path,sys.modules[__name__])
                 data=report(conn)
             except Exception as exc:
@@ -525,6 +560,12 @@ def execute(args):
         checks=import_checks(conn);regroup(conn)
         if args.command=='plan':apply_rules(conn);plan(conn)
         elif args.command=='organize':print(json.dumps({'moved_files':len(organize(conn))},ensure_ascii=False))
+        elif args.command=='ledger':
+            L.preflight(conn,sys.modules[__name__])
+            print(json.dumps(L.refresh(conn,sys.modules[__name__],None),ensure_ascii=False))
+        elif args.command=='trash':
+            moved=L.trash(conn,args.ids)
+            print(json.dumps({'moved':len(moved),'items':moved},ensure_ascii=False,indent=2))
         elif args.command=='report':
             from 自动结果 import refresh_report
             refresh_report(conn,sys.modules[__name__])
