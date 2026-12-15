@@ -96,12 +96,17 @@ def write_result(conn, before, scan, collected, backup_path, workflow, fatal=Non
     for rows in current.values():
         fresh = any(row['id'] not in before for row in rows)
         changed = any(row['id'] in before and row['fingerprint'] != before[row['id']]['fingerprint'] for row in rows)
-        if workflow.group_status(rows) == 'ignored':
+        status = workflow.group_status(rows)
+        if status == 'ignored':
             if fresh: ignored.append(rows[0]['group_id'])
+            continue
+        if status == 'dead':
+            # 失效项只在“已失效”段落列出，不混进新增/更新表格。
             continue
         if fresh: new.append(workflow.item_of(rows))
         elif changed: updated.append(workflow.item_of(rows))
-    pending = [workflow.item_of(rows) for rows in current.values() if workflow.group_status(rows) not in ('ignored', 'archived')]
+    pending = [workflow.item_of(rows) for rows in current.values() if workflow.group_status(rows) not in ('ignored', 'archived', 'dead')]
+    dead = [workflow.item_of(rows) for rows in current.values() if workflow.group_status(rows) == 'dead']
     access_errors = list(summary.get('detail_errors', []))
     for site in summary.get('sites', []): access_errors.extend(site.get('errors', []))
     capture_errors = [r for r in collected if not r.get('complete')]
@@ -121,7 +126,7 @@ def write_result(conn, before, scan, collected, backup_path, workflow, fatal=Non
               'backup':backup_path, 'scan':summary, 'new':new, 'updated':updated, 'new_ignored_count':len(ignored),
               'reactivated':summary.get('reactivated') or [], 'deactivated':summary.get('deactivated') or [],
               'collected':collected, 'validations':validations, 'classification_pending':decisions,
-              'pending_count':len(pending), 'access_errors':access_errors, 'capture_errors':capture_errors,
+              'pending_count':len(pending), 'dead':dead, 'dead_count':len(dead), 'access_errors':access_errors, 'capture_errors':capture_errors,
               'validation_errors':validation_errors, 'fatal_error':fatal, 'site_inventory':inventory}
     result['selected_sites']=[{'id':site['id'],'name':workflow.site_label(site)} for site in c.active_sites()]
     result['unselected_sites']=[workflow.site_label(site) for site in c.config()['sites'] if site.get('enabled',True) and site['id'] not in c.enabled_ids()]
@@ -152,7 +157,7 @@ def render_report(conn, result, workflow):
             if any(s['error'] for s in item['sources']): files = '访问未完成，附件情况待核实'
             title = escape(item['title']); url = item['sources'][0]['url']
             local = f"；[本地档案](<{item['archive_dir']}>)" if item['archive_dir'] else ''
-            state = {'archived':'已归档', 'selected':'采集未完成', 'pending':'待采集', 'pending_update':'更新待处理'}.get(item['status'], item['status'])
+            state = {'archived':'已归档', 'selected':'采集未完成', 'pending':'待采集', 'pending_update':'更新待处理', 'dead':'已失效'}.get(item['status'], item['status'])
             lines.append(f"| {item['date'] or '日期待核'} | {labels(item)} | [{title}]({url}){local} | {files} | {item['category']}；{state} |")
         return lines
     saved = sum(r.get('complete', False) for r in collected) - len(validation_errors)
@@ -166,6 +171,7 @@ def render_report(conn, result, workflow):
              f"- 本次范围：{names}",
              f"- 新增：{len(new)} 组；更新：{len(updated)} 组；本轮保存：{saved} 组",
              f"- 待采集：{result.get('pending_count', 0)} 组；访问异常：{len(access_errors)}；采集未完成：{len(capture_errors)}；核验异常：{len(validation_errors)}",
+             f"- 已失效：{len(result.get('dead') or [])} 组（连续{c.DEAD_AFTER_ROUNDS}轮 404/410，已停止自动重试；恢复用 restore 公告编号）",
              f"- 公告台账：{refresh_preview.get('rows', '未写入')}{' 行' if refresh_preview.get('rows') else ''}；待确认删除：{len(ledger_preview.get('pending_delete') or [])} 组",
              '']
     if result.get('selected_sites'):
@@ -209,11 +215,19 @@ def render_report(conn, result, workflow):
         for item in ledger['pending_delete'][:40]:
             lines.append(f"  - 编号{item['no']}　{escape(item['title'])}")
         lines.append('')
-    lines += ['## 本次所选网站的累计归档状态', '', '| 来源 | 公告组 | 已归档 | 忽略 | 尚待处理 |', '|---|---:|---:|---:|---:|']
+    lines += ['## 本次所选网站的累计归档状态', '', '| 来源 | 公告组 | 已归档 | 忽略 | 已失效 | 尚待处理 |', '|---|---:|---:|---:|---:|---:|']
     for site in inventory:
         statuses = site['statuses']; archived = statuses.get('archived',0); ignored_count = statuses.get('ignored',0)
-        lines.append(f"| {site['name']} | {site['groups']} | {archived} | {ignored_count} | {site['groups']-archived-ignored_count} |")
+        dead_count = statuses.get('dead',0)
+        lines.append(f"| {site['name']} | {site['groups']} | {archived} | {ignored_count} | {dead_count} | {site['groups']-archived-ignored_count-dead_count} |")
     lines.append('')
+    if result.get('dead'):
+        lines += ['## 已失效（不再自动重试）', '',
+                  f'这些网址连续{c.DEAD_AFTER_ROUNDS}轮返回 404/410，已停止逐轮重试，本地档案不受影响。页面恢复后可用 restore 重新检查：', '']
+        for item in result['dead']:
+            reason = next((source['error'] for source in item['sources'] if source.get('error')), '页面已删除或网址变了')
+            lines.append(f"- [{escape(item['title'])}]({item['sources'][0]['url']})（编号 {item['sources'][0]['id']}）：{escape(reason)}")
+        lines.append('')
     if access_errors or capture_errors or validation_errors or fatal:
         lines += ['## 异常项目', '']
         for error in [*access_errors, *capture_errors, *validation_errors]:
@@ -238,8 +252,10 @@ def refresh_report(conn, workflow):
     with c.site_scope([site['id'] for site in sites] if sites is not None else None):
         current = workflow.groups(conn, True)
         for key in ['new','updated','collected_existing']:
-            result[key] = [workflow.item_of(current[item['id']]) for item in result.get(key,[]) if item['id'] in current and workflow.group_status(current[item['id']])!='ignored']
-        result['pending_count'] = sum(workflow.group_status(rows) not in ('archived','ignored') for rows in current.values())
+            result[key] = [workflow.item_of(current[item['id']]) for item in result.get(key,[]) if item['id'] in current and workflow.group_status(current[item['id']]) not in ('ignored','dead')]
+        result['pending_count'] = sum(workflow.group_status(rows) not in ('archived','ignored','dead') for rows in current.values())
+        result['dead'] = [workflow.item_of(rows) for rows in current.values() if workflow.group_status(rows) == 'dead']
+        result['dead_count'] = len(result['dead'])
         # 忽略或恢复之后，报告里的异常项、归档统计和整体状态要跟着变，不能停留在上一轮快照。
         for key in ['capture_errors','validation_errors']:
             result[key] = [entry for entry in result.get(key,[]) if entry.get('id') not in current or workflow.group_status(current[entry['id']])!='ignored']

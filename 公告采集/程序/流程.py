@@ -187,6 +187,7 @@ def group_status(rows):
     if all(r['status']=='archived' for r in rows):return 'archived'
     if any(r['status']=='selected' for r in rows):return 'selected'
     if any(r['status']=='pending_update' for r in rows):return 'pending_update'
+    if all(r['status']=='dead' for r in rows):return 'dead'
     return 'pending'
 
 
@@ -217,7 +218,8 @@ def apply_rules(conn):
 def report(conn, run_id=None, scan_summary=None):
     init(conn);regroup(conn)
     all_groups=groups(conn)
-    pending=[item_of(rows) for rows in all_groups.values() if group_status(rows)!='archived']
+    pending=[item_of(rows) for rows in all_groups.values() if group_status(rows) not in ('archived','dead')]
+    dead=[item_of(rows) for rows in all_groups.values() if group_status(rows)=='dead']
     if scan_summary is None:
         prev=conn.execute('SELECT summary_json FROM runs WHERE summary_json IS NOT NULL ORDER BY started_at DESC LIMIT 1').fetchone()
         scan_summary=json.loads(prev[0]) if prev else None
@@ -228,7 +230,7 @@ def report(conn, run_id=None, scan_summary=None):
             if any(conn.execute('SELECT 1 FROM locations WHERE notice_id=? AND site_id=? AND active=1',(r['id'],site['id'])).fetchone() for r in rows):current.append(item_of(rows))
         date=max((i['date'] or '' for i in current),default='')
         latest.append({'site':site['id'],'name':site['name'],'date':date,'items':[i for i in current if i['date']==date]})
-    data={'run_id':run_id or datetime.now(c.ZONE).strftime('%Y%m%d_%H%M%S_%f'),'generated_at':c.now(),'scan':scan_summary,'pending_count':len(pending),'latest':latest,'pending':pending,'group_count':len(groups(conn,True)),'url_count':conn.execute('SELECT count(*) FROM notices').fetchone()[0]}
+    data={'run_id':run_id or datetime.now(c.ZONE).strftime('%Y%m%d_%H%M%S_%f'),'generated_at':c.now(),'scan':scan_summary,'pending_count':len(pending),'dead':dead,'latest':latest,'pending':pending,'group_count':len(groups(conn,True)),'url_count':conn.execute('SELECT count(*) FROM notices').fetchone()[0]}
     return data
 
 

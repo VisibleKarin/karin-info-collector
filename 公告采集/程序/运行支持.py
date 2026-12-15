@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 
@@ -39,7 +40,15 @@ def discover_runtime(home):
         browsers.extend(str(base / p) for p in ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe'])
     browser = next((str(Path(p)) for p in browsers if p and Path(p).is_file()), None)
     if not node or not playwright or not browser:
-        raise RuntimeError('截图运行环境不完整：需要 Node、Playwright，以及已安装的 Chrome 或 Edge；请检查运行环境.json。')
+        # 分项报错：三个组件缺哪个说哪个，避免只看到一句笼统的“不完整”。
+        missing = []
+        if not node:
+            missing.append('Node.js（node.exe；装好后确认 node -v 能输出）')
+        if not playwright:
+            missing.append('Playwright（npm install -g playwright；已有 Edge 时设置 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 可跳过下载 Chromium）')
+        if not browser:
+            missing.append('Chrome 或 Edge（任装一个即可）')
+        raise RuntimeError('截图运行环境不完整，缺少：\n  - ' + '\n  - '.join(missing) + '\n装好后重跑 check，程序会自动把路径写进运行环境.json。')
     # Check compatibility, rather than merely accepting paths left by an app update.
     probe = subprocess.run([node, '-e', 'require(process.argv[1]);process.stdout.write("ok")', playwright], capture_output=True, timeout=20)
     if probe.returncode or probe.stdout != b'ok':
@@ -106,10 +115,25 @@ def backup(home, conn, run_id):
     return str(target)
 
 
+def _clean_stale_temp(base, hours=24):
+    """清理被强杀后遗留的“临时_*”目录；只动超过 24 小时的，避免误删正在用的。"""
+    base = Path(base)
+    if not base.is_dir():
+        return
+    cutoff = time.time() - hours * 3600
+    for path in base.glob('临时_*'):
+        try:
+            if path.is_dir() and path.stat().st_mtime < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            continue
+
+
 @contextmanager
 def temporary_work(collector):
     """临时网页、截图任务和中间文件用后删除，包含失败和正常中断。"""
     base = collector.data_path()
+    _clean_stale_temp(base)
     with tempfile.TemporaryDirectory(prefix='临时_', dir=base) as work:
         collector._cache_root = Path(work)
         try:

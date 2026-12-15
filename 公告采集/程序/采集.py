@@ -39,6 +39,9 @@ URL_TEXT = re.compile(r"https?://[^\s<>\"'，。；、()（）【】\[\]]+", re.
 COUNTER_PATTERN = re.compile(r"(?:已下载|下载次数[:：]?|点击次数[:：]?|点击量[:：]?|浏览次数[:：]?|访问量[:：]?|浏览[:：]?)\s*[:：]?\s*\d+\s*次?")
 _network_lock = threading.Lock()
 _next_request = 0.0
+# 404/410 连续达到这个轮数就判定为“已失效”：不再逐轮重试，避免整轮永远显示未完成。
+# 恢复入口：流程.py restore <公告编号>（会把计数清零重新检查）。
+DEAD_AFTER_ROUNDS = 3
 
 
 def now():
@@ -200,6 +203,9 @@ def _connect_database(target):
     # 附件基线单独存：正文指纹保持原口径，历史档案不会被误判成“内容更新”。
     if "archived_attachment_fingerprint" not in notice_columns:
         conn.execute("ALTER TABLE notices ADD COLUMN archived_attachment_fingerprint TEXT")
+    # 连续 404/410 的轮数；达到阈值后把公告标成 dead，不再每轮重试。
+    if "error_count" not in notice_columns:
+        conn.execute("ALTER TABLE notices ADD COLUMN error_count INTEGER NOT NULL DEFAULT 0")
     conn.commit()
     return conn
 
@@ -353,6 +359,7 @@ def probe_page(url, timeout=None):
             'title': (soup.title.get_text(strip=True) if soup.title else '')[:120],
             'anchors': all_links, 'article_links': article_total, 'containers': containers[:5],
             'samples': samples, 'pagination': pagination[:8], 'dates': dates,
+            'pagination_note': '只列出页面里直接出现的分页链接；若栏目按 /2.htm 这类编号翻页，后续页由 run 按栏目路径推断',
             'cloud_links': sum(1 for anchor in soup.find_all('a', href=True) if CLOUD.search(str(anchor.get('href'))))}
 
 
@@ -558,9 +565,34 @@ def update_detail(conn, row, detail):
     if status == "archived" and not baseline and detail.get("attachment_fingerprint"):
         conn.execute("UPDATE notices SET archived_attachment_fingerprint=? WHERE id=?", (detail["attachment_fingerprint"], row["id"]))
     # Ignored items remain ignored even if content later changes.
-    conn.execute("UPDATE notices SET title=?,details_json=?,fingerprint=?,detail_error=NULL,status=? WHERE id=?",
+    conn.execute("UPDATE notices SET title=?,details_json=?,fingerprint=?,detail_error=NULL,error_count=0,status=? WHERE id=?",
                  (detail["title"] or row["title"], json.dumps(detail, ensure_ascii=False), detail["fingerprint"], status, row["id"]))
     conn.commit()
+
+
+def retry_state(exc, previous_count):
+    """只有 404/410 才算永久失效：返回（连续失败轮数，是否达到失效阈值）。"""
+    if isinstance(exc, HTTPError) and exc.code in (404, 410):
+        count = (previous_count or 0) + 1
+        return count, count >= DEAD_AFTER_ROUNDS
+    return 0, False
+
+
+def record_detail_error(conn, row, exc):
+    """记录单篇正文的访问失败；404/410 连续达到阈值后标成 dead，不再自动重试。"""
+    message = explain_error(exc)
+    try:
+        previous = row["error_count"] or 0
+    except (KeyError, IndexError):
+        previous = 0
+    count, dead = retry_state(exc, previous)
+    if dead:
+        message += f"（连续{count}轮访问不到，已标记失效，不再自动重试；恢复用 restore {row['id']}）"
+        conn.execute("UPDATE notices SET detail_error=?,error_count=?,status='dead' WHERE id=?", (message, count, row["id"]))
+    else:
+        conn.execute("UPDATE notices SET detail_error=?,error_count=? WHERE id=?", (message, count, row["id"]))
+    conn.commit()
+    return {"id": row["id"], "url": row["url"], "error": message, "dead": dead, "count": count}
 
 
 def inspect_rows(conn, rows):
@@ -576,12 +608,12 @@ def inspect_rows(conn, rows):
             try:
                 update_detail(conn, row, future.result())
             except Exception as exc:
-                message = explain_error(exc)
-                error = {"id": row["id"], "url": row["url"], "error": message}
-                errors.append(error)
-                conn.execute("UPDATE notices SET detail_error=? WHERE id=?", (message, row["id"]))
-                conn.commit()
-                print(f"有一篇正文暂时打不开：{row['title']}。已记下原因，其他公告继续检查。", flush=True)
+                error = record_detail_error(conn, row, exc)
+                if error["dead"]:
+                    print(f"有一篇正文连续{error['count']}轮打不开（{error['error']}）：{row['title']}。已标记失效，后续不再自动重试。", flush=True)
+                else:
+                    errors.append(error)
+                    print(f"有一篇正文暂时打不开：{row['title']}。已记下原因，其他公告继续检查。", flush=True)
             if n % 25 == 0 or n == len(futures):
                 print(f"正文已看完{n}/{len(futures)}篇；" + (f"其中{len(errors)}篇访问未完成，会在报告里说明。" if errors else '目前都能正常读取。'), flush=True)
     return errors
@@ -751,6 +783,9 @@ def decide(conn, action, rows, note="用户选择"):
     for row in rows:
         status = {"select": "selected", "ignore": "ignored", "restore": "pending"}[action]
         conn.execute("UPDATE notices SET status=?,decision_note=?,approval_at=?,approved_fingerprint=? WHERE id=?", (status, note, now() if action == "select" else None, row["fingerprint"] if action == "select" else None, row["id"]))
+        if action == "restore":
+            # 恢复同时清掉死链计数，让下一篇正文重新检查；仍打不开会重新累计。
+            conn.execute("UPDATE notices SET detail_error=NULL,error_count=0 WHERE id=?", (row["id"],))
         conn.execute("INSERT INTO decisions(notice_id,action,at,note) VALUES(?,?,?,?)", (row["id"], action, now(), note))
     conn.commit()
 

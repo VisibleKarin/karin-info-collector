@@ -461,6 +461,8 @@ def _status_text(conn, rows):
         return "否"
     if leader["status"] in ("pending_update",):
         return "否（待更新）"
+    if leader["status"] == "dead":
+        return "否（已失效）"
     if leader["status"] == "selected":
         return "否（采集中）"
     return "否（待采集）"
@@ -609,7 +611,7 @@ def _source_label(workflow, conn, rows):
 def _paint(ws, row, status, keep):
     """已保存列里条件格式覆盖不到的状态：缺失用黄底提示，其余交给红绿规则。"""
     from openpyxl.styles import PatternFill
-    fills = {"缺失": "FFEB9C"}
+    fills = {"缺失": "FFEB9C", "否（已失效）": "D9D9D9"}
     cell = ws.cell(row=row, column=_col("已保存"))
     color = fills.get(status)
     if color:
@@ -681,7 +683,7 @@ def _write_help_sheet(wb, conn):
         ("", "是否次要=是：整条公告目录移进所属分类的“次要”文件夹；改回否会移回原位"),
         ("", "是否保留=否：不再采集，并把存档列为“待删除”。删除不会自动执行，需运行 trash 命令确认"),
         ("", "是否保留=是：若此前删过且回收站里还在，会直接恢复；已经没有了则重新采集"),
-        ("已保存", "是=已归档（绿底）；否=未采集（红底）；缺失=目录不见了（黄底）；待删除=等你确认（红底）"),
+        ("已保存", "是=已归档（绿底）；否=未采集（红底）；缺失=目录不见了（黄底）；已失效=连续404/410已停止重试（灰底）；待删除=等你确认（红底）"),
         ("下线次数 / 最近下线 / 最近上线", "程序发现公告从列表消失或重新出现时记录，完整流水在“下线与上线”工作表"),
         ("手工目录", "你自己放进三个分类目录的文件夹也会出现在这里，身份用文件夹名，机器列留空"),
         ("", "表头和列宽、冻结（到“标题”）、红绿底色每轮自动重算；机器列锁定，只留三列可编辑"),

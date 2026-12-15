@@ -17,6 +17,11 @@ def build(conn, workflow, version):
     groups = workflow.groups(conn, True)
     statuses = Counter(workflow.group_status(rows) for rows in groups.values())
     notices = Counter(row[0] for row in conn.execute("SELECT status FROM notices"))
+    # 这两列由 台账.ensure_schema 补；全新数据库、还没跑过 run/ledger 时并不存在。
+    # status 承诺只读，因此按列是否存在降级查询，不能假设列已迁移。
+    notice_columns = {row[1] for row in conn.execute("PRAGMA table_info(notices)")}
+    missing_where = 'archive_missing=1' if 'archive_missing' in notice_columns else '0'
+    pending_where = 'pending_delete=1' if 'pending_delete' in notice_columns else '0'
     sites = []
     last = c.load_state(conn, 'latest_result') or {}
     scanned = {site['id']: site for site in (last.get('scan') or {}).get('sites', [])}
@@ -34,7 +39,7 @@ def build(conn, workflow, version):
         ledger['rows'] = conn.execute("SELECT COUNT(*) FROM ledger").fetchone()[0]
         ledger['minor'] = conn.execute("SELECT COUNT(*) FROM ledger WHERE minor='是'").fetchone()[0]
         ledger['keep_no'] = conn.execute("SELECT COUNT(*) FROM ledger WHERE keep='否'").fetchone()[0]
-        for row in conn.execute("SELECT id,title,archive_dir FROM notices WHERE pending_delete=1 ORDER BY title").fetchall():
+        for row in conn.execute(f"SELECT id,title,archive_dir FROM notices WHERE {pending_where} ORDER BY title").fetchall():
             ledger_no = None
             group = conn.execute("SELECT group_id FROM notices WHERE id=?", (row['id'],)).fetchone()
             if group and _ledger_table(conn):
@@ -53,9 +58,10 @@ def build(conn, workflow, version):
         'home': str(c.HOME),
         'sites': sites,
         'groups': {'total': len(groups), 'archived': statuses.get('archived', 0), 'ignored': statuses.get('ignored', 0),
+                   'dead': statuses.get('dead', 0),
                    'pending': sum(statuses.get(key, 0) for key in ('pending', 'selected', 'pending_update'))},
         'notices': {'total': sum(notices.values()), 'by_status': dict(notices)},
-        'missing_archive': conn.execute("SELECT COUNT(*) FROM notices WHERE archive_missing=1").fetchone()[0],
+        'missing_archive': conn.execute(f"SELECT COUNT(*) FROM notices WHERE {missing_where}").fetchone()[0],
         'ledger': ledger,
         'pending_delete': pending_delete,
         'trash': trash,
@@ -70,7 +76,7 @@ def build(conn, workflow, version):
 def render(data):
     lines = [f"公示采集 {data['version']}（Python {data['python']}）",
              f"目录：{data['home']}",
-             f"公告组：{data['groups']['total']}（已归档 {data['groups']['archived']}｜忽略 {data['groups']['ignored']}｜待处理 {data['groups']['pending']}）",
+             f"公告组：{data['groups']['total']}（已归档 {data['groups']['archived']}｜忽略 {data['groups']['ignored']}｜已失效 {data['groups'].get('dead', 0)}｜待处理 {data['groups']['pending']}）",
              f"存档缺失：{data['missing_archive']} 组；待确认删除：{len(data['pending_delete'])} 组",
              f"公告台账：{data['ledger']['rows']} 行（次要 {data['ledger']['minor']}｜不保留 {data['ledger']['keep_no']}）",
              f"回收站：{data['trash']['batches']} 批次 / {data['trash']['folders']} 个目录", '',
