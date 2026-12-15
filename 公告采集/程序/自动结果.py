@@ -270,4 +270,6 @@ def refresh_report(conn, workflow):
         result['site_inventory'] = inventory
         result['complete'] = bool(result['scan'].get('complete')) and not (result.get('fatal_error') or result.get('access_errors') or result['capture_errors'] or result['validation_errors'])
         result['exit_code'] = 0 if result['complete'] else 2
+        # ledger/report 分开执行时也要读最新台账结果，不能沿用 latest_result 里的旧快照。
+        result['ledger'] = c.load_state(conn, 'last_ledger') or result.get('ledger') or {}
         return render_report(conn, result, workflow)

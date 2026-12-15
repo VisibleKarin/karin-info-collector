@@ -110,6 +110,16 @@ class StatusTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_refresh_report_reloads_ledger_state(self):
+        """单独执行 ledger 后再 report，行数不能继续沿用旧快照。"""
+        c.save_state(self.conn, 'latest_result', {
+            'selected_sites': [{'id': 'demo', 'name': '测试站'}],
+            'scan': {'complete': True}, 'ledger': {'refresh': {'rows': 0}}})
+        c.save_state(self.conn, 'last_ledger', {'refresh': {'rows': 1, 'written': True}})
+        with patch.object(R, 'render_report', side_effect=lambda conn, result, workflow: result):
+            result = R.refresh_report(self.conn, f)
+        self.assertEqual(result['ledger']['refresh']['rows'], 1)
+
 
 class DeadLinkTests(unittest.TestCase):
     """正文页连续 404/410：计次、标失效、报告单列、restore 清零。"""

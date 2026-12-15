@@ -134,4 +134,4 @@ python 公告采集/程序/测试/test_ledger.py
 python 公告采集/程序/测试/test_ai_tools.py
 ```
 
-共 73 项。逐个直接运行；`unittest discover` 会因中文模块名导入失败。测试全部在临时目录和内存库上跑，不碰真实档案。
+共 75 项。逐个直接运行；`unittest discover` 会因中文模块名导入失败。测试全部在临时目录和内存库上跑，不碰真实档案。

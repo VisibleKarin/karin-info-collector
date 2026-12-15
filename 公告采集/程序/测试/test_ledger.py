@@ -198,6 +198,20 @@ class LedgerTests(unittest.TestCase):
         self.assertNotEqual(row["status"], "ignored", "台账说保留，规则不能再把它排除")
         self.assertEqual(row["manual_selected"], 1)
 
+    def test_refresh_rows_include_offline_history(self):
+        """新增与下线同时发生时，报告里的台账行数仍应包含保留下来的历史行。"""
+        self.add("20", "仍在线公示", status="archived", folder="261201 测试站 仍在线公示")
+        offline = self.add("21", "已下线公示", status="archived", folder="261201 测试站 已下线公示")
+        self.assertEqual(L.refresh(self.conn, f)["rows"], 2)
+        self.conn.execute("UPDATE locations SET active=0 WHERE notice_id=?", (offline,))
+        self.conn.commit()
+        result = L.refresh(self.conn, f)
+        self.assertEqual(result["rows"], 2)
+        self.assertEqual(len(self.read_sheet()), 2)
+        saved = c.load_state(self.conn, "last_ledger")
+        self.assertEqual(saved["refresh"]["rows"], 2)
+        self.assertEqual(saved["pending_delete"], [])
+
     # ---------------- xlsx 辅助
 
     def test_sheet_layout_and_colors(self):

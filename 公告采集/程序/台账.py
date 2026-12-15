@@ -587,8 +587,11 @@ def refresh(conn, workflow, result=None):
         wb.save(xlsx_path())
     except PermissionError:
         return {"written": False, "reason": "公告台账.xlsx 正被其他程序占用（可能开着 Excel），关掉后重跑即可"}
-    c.save_state(conn, "last_ledger", {"written": True, "rows": len(data), "at": now})
-    return {"written": True, "rows": len(data)}
+    # groups() 只含仍在线的公告；台账还会保留下线历史行，报告数量不能只数本轮 data。
+    total_rows = conn.execute("SELECT COUNT(*) FROM ledger").fetchone()[0]
+    refresh_state = {"written": True, "rows": total_rows, "at": now}
+    c.save_state(conn, "last_ledger", {"refresh": refresh_state, "pending_delete": pending(conn)})
+    return refresh_state
 
 
 def _default_keep(record, rows):
