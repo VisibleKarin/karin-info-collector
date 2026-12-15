@@ -77,6 +77,39 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(row["status"], "ignored")
         self.assertEqual(row["manual_selected"], 0, "台账否决要清掉旧的明确勾选")
 
+    def test_trash_requires_explicit_selection(self):
+        self.add("3", "可删公示", status="archived", folder="261201 测试站 可删公示")
+        L.refresh(self.conn, f)
+        self.set_cell(1, L.USER_COLS[1], "否")
+        self.preflight()
+        folder = self.root / "评奖和项目" / "261201 测试站 可删公示"
+        with self.assertRaises(ValueError):
+            L.trash(self.conn, [])
+        self.assertTrue(folder.is_dir(), "未指定编号时不能删除任何东西")
+        moved = L.trash(self.conn, ["all"])
+        self.assertEqual(len(moved), 1)
+        self.assertFalse(folder.exists())
+
+    def test_resolve_accepts_ledger_number(self):
+        key = self.add("10", "台账号公示", status="archived", folder="261201 测试站 台账号公示")
+        L.refresh(self.conn, f)
+        rows = c.resolve(self.conn, ["1"])
+        self.assertEqual([row["id"] for row in rows], [key])
+
+    def test_resolve_rejects_manual_ledger_number(self):
+        manual = self.root / "评奖和项目" / "261027 国新院线下公示"
+        manual.mkdir(parents=True)
+        L.refresh(self.conn, f)
+        no = self.conn.execute("SELECT no FROM ledger WHERE key LIKE 'd:%'").fetchone()[0]
+        with self.assertRaises(ValueError):
+            c.resolve(self.conn, [str(no)])
+
+    def test_ensure_minor_dirs_creates_categories_on_first_run(self):
+        L.ensure_minor_dirs()
+        for category in L.CATEGORIES:
+            self.assertTrue((self.root / category).is_dir())
+            self.assertTrue((self.root / category / "次要").is_dir())
+
     def test_trash_then_restore_roundtrip(self):
         self.add("3", "可删公示", status="archived", folder="261201 测试站 可删公示")
         L.refresh(self.conn, f)

@@ -94,7 +94,7 @@ def render(data):
     else:
         lines += ['', '还没有完整运行记录。']
     if data['pending_delete']:
-        lines += ['', '待确认删除（运行 trash 编号 执行）：']
+        lines += ['', '待确认删除（运行 trash 台账编号 执行；全部用 trash all）：']
         for item in data['pending_delete'][:20]:
-            lines.append(f"- 编号{item['no']}　{item['title']}")
+            lines.append(f"- 台账编号{item['no']}　{item['title']}")
     return '\n'.join(lines)

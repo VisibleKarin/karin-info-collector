@@ -6,7 +6,7 @@
 - 用户手工新增的行、未知列和格式都保留。
 
 删除永不自动执行：命中「是否保留=否」的只标记为待确认，
-由 `流程.py trash 编号...` 显式执行（移动进 数据/回收站/）。
+由 `流程.py trash 台账编号...` 或显式的 `trash all` 执行（移动进 数据/回收站/）。
 """
 from __future__ import annotations
 
@@ -59,11 +59,11 @@ def ensure_schema(conn):
 
 
 def ensure_minor_dirs():
-    """三个分类目录下各建一个“次要”，空目录也算存在。"""
+    """三个分类目录及各自的“次要”在首次运行前就建好，空目录也算存在。"""
     for category in CATEGORIES:
         base = c.HOME.parent / category
-        if base.exists():
-            (base / MINOR).mkdir(exist_ok=True)
+        base.mkdir(parents=True, exist_ok=True)
+        (base / MINOR).mkdir(exist_ok=True)
 
 
 def next_number(conn):
@@ -678,10 +678,10 @@ def _write_help_sheet(wb, conn):
     ws = wb.create_sheet(title)
     lines = [
         ("列", "含义与你能否修改"),
-        ("台账编号", "程序分配，唯一且不复用；不要修改。trash 命令和“待删除”清单都按它指认"),
-        ("是否次要 / 是否保留 / 备注", "只有这三列可以填。是否次要、是否保留只填“是”或“否”，留空表示按默认规则；是=绿底，否=红底"),
+        ("台账编号", "程序分配，唯一且不复用；不要修改。trash 命令和“待删除”清单都按它指认；restore/ignore 也优先用它"),
+        ("是否次要 / 是否保留 / 备注", "只有这三列可以填。是否次要、是否保留只填“是”或“否”，留空表示按默认规则；是=绿底，否=红底（已保存另有缺失黄底、已失效灰底）"),
         ("", "是否次要=是：整条公告目录移进所属分类的“次要”文件夹；改回否会移回原位"),
-        ("", "是否保留=否：不再采集，并把存档列为“待删除”。删除不会自动执行，需运行 trash 命令确认"),
+        ("", "是否保留=否：不再采集，并把存档列为“待删除”。删除不会自动执行，需运行 trash 台账编号 或 trash all 确认"),
         ("", "是否保留=是：若此前删过且回收站里还在，会直接恢复；已经没有了则重新采集"),
         ("已保存", "是=已归档（绿底）；否=未采集（红底）；缺失=目录不见了（黄底）；已失效=连续404/410已停止重试（灰底）；待删除=等你确认（红底）"),
         ("下线次数 / 最近下线 / 最近上线", "程序发现公告从列表消失或重新出现时记录，完整流水在“下线与上线”工作表"),
@@ -712,10 +712,22 @@ def pending(conn):
 def trash(conn, tokens):
     """把待删除的公告目录移进回收站；这是删除的唯一执行入口。"""
     ensure_schema(conn)
-    wanted = {int(t) for t in tokens if str(t).isdigit()}
+    tokens = [str(token).strip() for token in tokens if str(token).strip()]
+    if not tokens:
+        raise ValueError("trash 需要台账编号；确认处理全部待删除项请显式写 trash all")
+    if any(token.lower() in ("all", "全部") for token in tokens):
+        if len(tokens) != 1:
+            raise ValueError("trash all 不能和具体台账编号混用")
+        wanted = None
+    else:
+        wanted = set()
+        for token in tokens:
+            if not token.isdigit():
+                raise ValueError(f"台账编号必须是数字：{token}；确认处理全部请写 trash all")
+            wanted.add(int(token))
     rows = []
     for record in conn.execute("SELECT * FROM ledger WHERE keep='否' ORDER BY no").fetchall():
-        if wanted and record["no"] not in wanted:
+        if wanted is not None and record["no"] not in wanted:
             continue
         group_rows = conn.execute("SELECT * FROM notices WHERE group_id=?", (record["key"][2:],)).fetchall() \
             if record["key"].startswith("g:") else []

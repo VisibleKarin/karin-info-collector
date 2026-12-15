@@ -40,7 +40,7 @@ COUNTER_PATTERN = re.compile(r"(?:已下载|下载次数[:：]?|点击次数[:�
 _network_lock = threading.Lock()
 _next_request = 0.0
 # 404/410 连续达到这个轮数就判定为“已失效”：不再逐轮重试，避免整轮永远显示未完成。
-# 恢复入口：流程.py restore <公告编号>（会把计数清零重新检查）。
+# 恢复入口：流程.py restore <台账编号>（也兼容 12 位公告 ID；会把计数清零重新检查）。
 DEAD_AFTER_ROUNDS = 3
 
 
@@ -359,7 +359,7 @@ def probe_page(url, timeout=None):
             'title': (soup.title.get_text(strip=True) if soup.title else '')[:120],
             'anchors': all_links, 'article_links': article_total, 'containers': containers[:5],
             'samples': samples, 'pagination': pagination[:8], 'dates': dates,
-            'pagination_note': '只列出页面里直接出现的分页链接；若栏目按 /2.htm 这类编号翻页，后续页由 run 按栏目路径推断',
+            'pagination_note': '只列出页面里直接出现的分页链接；若栏目按 /2.htm 这类编号翻页但没有可识别的链接，需要配置 pagination_selector 或 pagination_url_pattern',
             'cloud_links': sum(1 for anchor in soup.find_all('a', href=True) if CLOUD.search(str(anchor.get('href'))))}
 
 
@@ -587,7 +587,7 @@ def record_detail_error(conn, row, exc):
         previous = 0
     count, dead = retry_state(exc, previous)
     if dead:
-        message += f"（连续{count}轮访问不到，已标记失效，不再自动重试；恢复用 restore {row['id']}）"
+        message += f"（连续{count}轮访问不到，已标记失效，不再自动重试；恢复用 restore 台账编号，或公告 ID {row['id']}）"
         conn.execute("UPDATE notices SET detail_error=?,error_count=?,status='dead' WHERE id=?", (message, count, row["id"]))
     else:
         conn.execute("UPDATE notices SET detail_error=?,error_count=? WHERE id=?", (message, count, row["id"]))
@@ -766,9 +766,25 @@ def scan(conn, index_only=False):
 def resolve(conn, tokens):
     result = []
     for token in tokens:
+        token = str(token).strip()
+        if not token:
+            continue
+        # 台账编号是日常使用的短编号；一组公告可能对应多条 notices，整组返回。
+        if token.isdigit():
+            try:
+                record = conn.execute("SELECT key FROM ledger WHERE no=?", (int(token),)).fetchone()
+            except sqlite3.OperationalError:
+                record = None
+            if record:
+                if record["key"].startswith("g:"):
+                    rows = conn.execute("SELECT * FROM notices WHERE group_id=?", (record["key"][2:],)).fetchall()
+                    if rows:
+                        result.extend(rows)
+                        continue
+                raise ValueError(f"台账编号 {token} 是手工目录或没有对应公告；请使用公告的台账编号或 12 位公告 ID")
         rows = conn.execute("SELECT * FROM notices WHERE id=? OR url=? OR title=?", (token, token, token)).fetchall()
         if len(rows) != 1:
-            raise ValueError(f"项目不唯一或不存在：{token}；请使用清单中的12位编号")
+            raise ValueError(f"项目不唯一或不存在：{token}；请使用台账编号或清单中的 12 位公告 ID")
         result.append(rows[0])
     return result
 

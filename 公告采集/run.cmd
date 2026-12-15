@@ -1,7 +1,7 @@
 @echo off
 setlocal
 set "NOTICE_PY="
-rem Prefer the default registered Python (currently the user's Python 3.14).
+rem Prefer the default registered Python (dev machine 3.14; verified on 3.13).
 py.exe -c "import sys; sys.exit(sys.version_info < (3,11,5))" >nul 2>nul
 if not errorlevel 1 goto python_launcher
 for /f "delims=" %%P in ('where.exe python.exe 2^>nul ^| findstr.exe /I /V /L /C:"Microsoft\WindowsApps"') do (

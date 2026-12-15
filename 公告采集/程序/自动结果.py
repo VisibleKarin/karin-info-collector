@@ -171,7 +171,7 @@ def render_report(conn, result, workflow):
              f"- 本次范围：{names}",
              f"- 新增：{len(new)} 组；更新：{len(updated)} 组；本轮保存：{saved} 组",
              f"- 待采集：{result.get('pending_count', 0)} 组；访问异常：{len(access_errors)}；采集未完成：{len(capture_errors)}；核验异常：{len(validation_errors)}",
-             f"- 已失效：{len(result.get('dead') or [])} 组（连续{c.DEAD_AFTER_ROUNDS}轮 404/410，已停止自动重试；恢复用 restore 公告编号）",
+             f"- 已失效：{len(result.get('dead') or [])} 组（连续{c.DEAD_AFTER_ROUNDS}轮 404/410，已停止自动重试；恢复用 restore 台账编号，也兼容 12 位公告 ID）",
              f"- 公告台账：{refresh_preview.get('rows', '未写入')}{' 行' if refresh_preview.get('rows') else ''}；待确认删除：{len(ledger_preview.get('pending_delete') or [])} 组",
              '']
     if result.get('selected_sites'):
@@ -211,9 +211,9 @@ def render_report(conn, result, workflow):
         if ledger.get(key): lines.append(f"- {label}：{len(ledger[key])} 组。")
     if ledger.get('missing'): lines.append(f"- 存档目录缺失：{len(ledger['missing'])} 组，已在台账里标“缺失”。")
     if ledger.get('pending_delete'):
-        lines.extend([f"- **待你确认删除：{len(ledger['pending_delete'])} 组**（不会自动删除；确认后运行 `python 公告采集/流程.py trash 编号`）：", ''])
+        lines.extend([f"- **待你确认删除：{len(ledger['pending_delete'])} 组**（不会自动删除；确认后运行 `python 公告采集/流程.py trash 台账编号`，全部处理用 `trash all`）：", ''])
         for item in ledger['pending_delete'][:40]:
-            lines.append(f"  - 编号{item['no']}　{escape(item['title'])}")
+            lines.append(f"  - 台账编号{item['no']}　{escape(item['title'])}")
         lines.append('')
     lines += ['## 本次所选网站的累计归档状态', '', '| 来源 | 公告组 | 已归档 | 忽略 | 已失效 | 尚待处理 |', '|---|---:|---:|---:|---:|---:|']
     for site in inventory:
@@ -226,7 +226,7 @@ def render_report(conn, result, workflow):
                   f'这些网址连续{c.DEAD_AFTER_ROUNDS}轮返回 404/410，已停止逐轮重试，本地档案不受影响。页面恢复后可用 restore 重新检查：', '']
         for item in result['dead']:
             reason = next((source['error'] for source in item['sources'] if source.get('error')), '页面已删除或网址变了')
-            lines.append(f"- [{escape(item['title'])}]({item['sources'][0]['url']})（编号 {item['sources'][0]['id']}）：{escape(reason)}")
+            lines.append(f"- [{escape(item['title'])}]({item['sources'][0]['url']})（公告 ID {item['sources'][0]['id']}；恢复也可用台账编号）：{escape(reason)}")
         lines.append('')
     if access_errors or capture_errors or validation_errors or fatal:
         lines += ['## 异常项目', '']
